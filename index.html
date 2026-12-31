@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>WebXR Hand Tracking Hub</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;overflow:hidden;background:#0b1040;color:#eef;font-family:'Chakra Petch',sans-serif}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+button{font:700 15px 'Chakra Petch',sans-serif;padding:12px 18px;border:0;border-radius:10px;background:#1877ff;color:#fff}
+#msg{width:100%;text-align:center;font-size:14px;text-shadow:0 1px 4px #000}
+video{position:fixed;top:10px;right:10px;width:132px;border-radius:10px;transform:scaleX(-1);display:none}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.js" crossorigin="anonymous"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<video id="video" playsinline muted></video>
+<div id="ui">
+  <div id="msg">Elige cómo quieres usar tus manos</div>
+  <button id="cam">Usar cámara</button>
+  <button id="vr">Entrar en VR</button>
+  <button id="voice">Activar voz</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+
+/* ---------- Escena ---------- */
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.xr.enabled=true;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x0b1040);
+scene.fog=new THREE.Fog(0x241a5c,15,80);
+const camera=new THREE.PerspectiveCamera(65,1,.05,200);
+camera.position.set(0,1.6,0);
+function resize(){
+  camera.aspect=innerWidth/innerHeight;
+  camera.fov=Math.max(65,THREE.MathUtils.radToDeg(2*Math.atan(1.25/(2*camera.aspect))));
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+}
+addEventListener('resize',resize); resize();
+scene.add(new THREE.HemisphereLight(0x88aaff,0x552277,2));
+
+const basic=(c,o={})=>new THREE.MeshBasicMaterial({color:c,...o});
+const add=(geo,mat,x=0,y=0,z=0,parent=scene)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m};
+// Terraza y aros de neón
+add(new THREE.CircleGeometry(6,64),new THREE.MeshStandardMaterial({color:0x4a3a6e,roughness:.6})).rotation.x=-Math.PI/2;
+for(const [r,c,y] of [[3,0x3d8bff,.01],[6,0xc77dff,.02],[6,0x6a5acd,1]])
+  add(new THREE.TorusGeometry(r,.015,6,96),basic(c),0,y,0).rotation.x=Math.PI/2;
+// Montañas
+for(let i=0;i<28;i++){
+  const a=i/28*Math.PI*2,h=6+Math.random()*9;
+  add(new THREE.ConeGeometry(8,h,5),new THREE.MeshStandardMaterial({color:0x1d2766,flatShading:true}),Math.cos(a)*40,h/2-3,Math.sin(a)*40);
+}
+// Estrellas
+const pts=[];
+for(let i=0;i<900;i++){const v=V().randomDirection().multiplyScalar(90);v.y=Math.abs(v.y);pts.push(v)}
+scene.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(pts),new THREE.PointsMaterial({size:.25,color:0xffffff,fog:false})));
+
+/* ---------- Menú curvo ---------- */
+const R=2;
+function panel(w,h,x,y,r,draw){
+  const c=document.createElement('canvas'); c.width=w*600; c.height=h*600;
+  const g=c.getContext('2d'), tex=new THREE.CanvasTexture(c); tex.colorSpace=THREE.SRGBColorSpace;
+  const geo=new THREE.PlaneGeometry(w,h,32,1), p=geo.attributes.position;
+  for(let i=0;i<p.count;i++){const a=(p.getX(i)+x)/r;p.setXYZ(i,Math.sin(a)*r,p.getY(i)+y,-Math.cos(a)*r)}
+  const m=new THREE.Mesh(geo,basic(0xffffff,{map:tex,transparent:true}));
+  m.userData={x,y,w,h,r,paint:(...args)=>{g.clearRect(0,0,c.width,c.height);draw(g,c.width,c.height,...args);tex.needsUpdate=true}};
+  m.userData.paint(); return m;
+}
+function box(g,w,h,fill){g.fillStyle=fill;g.beginPath();g.roundRect?g.roundRect(0,0,w,h,30):g.rect(0,0,w,h);g.fill()}
+function text(g,t,x,y,size,color='#fff'){g.fillStyle=color;g.font=`700 ${size}px 'Chakra Petch',sans-serif`;g.textAlign='center';g.fillText(t,x,y)}
+
+const menu=new THREE.Group(); scene.add(menu);
+const buttons=[];
+menu.add(panel(2.2,1.45,0,1.55,R+.02,(g,w,h)=>{
+  box(g,w,h,'rgba(16,18,34,.95)');
+  text(g,'WEBXR HAND TRACKING HUB',w/2,90,62);
+  text(g,'Juegos Recomendados',w/2,180,40,'#aab4ff');
+  text(g,'Une pulgar e índice (Pinch) para Entrar',w/2,h-45,36,'#aab4ff');
+}));
+const MODES=[['RITMO BEAT','#d6246e',0xff3d8b],['AVENTURA VR','#0f8f8a',0x35f0d0],['FIESTA SOCIAL','#e8740c',0xffa531]];
+let mode=0;
+const cards=MODES.map(([name,col],i)=>{
+  const b=panel(.62,.36,(i-1)*.68,1.69,R,(g,w,h)=>{
+    box(g,w,h,col); text(g,name,w/2,h/2+15,44);
+    if(mode===i){g.strokeStyle='#fff';g.lineWidth=14;g.strokeRect(20,20,w-40,h-40)}
+  });
+  b.userData.click=()=>{mode=i;cards.forEach(c=>c.userData.paint())};
+  menu.add(b); buttons.push(b); return b;
+});
+const enterBtn=panel(1.3,.28,0,1.24,R-.01,(g,w,h,p=0)=>{
+  box(g,w,h,'#1457d9'); g.fillStyle='#4fd1ff'; g.fillRect(0,h-22,w*p,22);
+  text(g,'ENTRAR AL JUEGO',w/2,h/2+18,56);
+});
+enterBtn.userData.hold=1; menu.add(enterBtn); buttons.push(enterBtn);
+document.fonts.ready.then(()=>[...menu.children].forEach(m=>m.userData.paint()));
+
+const hud=panel(1,.18,0,2.35,R,(g,w,h,t='')=>{if(t){box(g,w,h,'rgba(16,18,34,.85)');text(g,t,w/2,h/2+14,40)}});
+scene.add(hud);
+
+/* ---------- Manos ---------- */
+const CHAINS=[[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[0,17]];
+const BONES=CHAINS.flatMap(c=>c.slice(1).map((b,i)=>[c[i],b]));
+const sphereG=new THREE.SphereGeometry(1,12,8), boneG=new THREE.CylinderGeometry(1,1,1,8);
+const hands=[0x35f0ff,0xd66bff].map(color=>{
+  const group=new THREE.Group(); scene.add(group); group.visible=false;
+  const mat=basic(color);
+  const joints=Array.from({length:21},(_,i)=>{const s=add(sphereG,mat,0,0,0,group);s.scale.setScalar(i%4===0&&i?.012:.01);return s});
+  const bones=BONES.map(()=>add(boneG,basic(color,{transparent:true,opacity:.6}),0,0,0,group));
+  const halo=add(new THREE.TorusGeometry(.022,.002,8,32),basic(0xffffff),0,0,0,group);
+  const cursor=add(new THREE.RingGeometry(.018,.026,48),basic(0xffffff,{depthTest:false}));
+  const laser=new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(),V()]),new THREE.LineBasicMaterial({color,transparent:true,opacity:.7}));
+  cursor.renderOrder=9; laser.frustumCulled=false; scene.add(laser);
+  return {group,joints,bones,halo,cursor,laser,target:joints.map(()=>V()),shape:joints.map(()=>V()),seen:-1e9,fresh:true,pinch:false,held:null,time:0,poked:null};
+});
+
+/* ---------- Gestos ---------- */
+function gestures(h){
+  const s=h.shape, d=(a,b)=>s[a].distanceTo(s[b]), size=d(0,9)||.09;
+  const [i,m,r,p]=[[8,6],[12,10],[16,14],[20,18]].map(([t,j])=>d(t,0)>d(j,0)*1.15);
+  const ratio=d(4,8)/size;
+  return {
+    pinch:ratio<(h.pinch?.45:.28)&&(i||m||r||p||d(8,0)>size),
+    point:i&&!m&&!r&&!p,
+    open:i&&m&&r&&p&&d(4,5)>size*.55,
+    thumb:!i&&!m&&!r&&!p&&s[4].y-s[2].y>size*.5&&s[4].y>s[5].y
+  };
+}
+
+/* ---------- Minijuego ---------- */
+const orbs=[]; let playing=false, score=0, spawnT=0, thumbT=0, palmT=0, fade=1;
+function setPlaying(v){
+  if(playing===v) return;
+  playing=v; score=0; thumbT=palmT=0;
+  orbs.splice(0).forEach(o=>scene.remove(o));
+  hud.userData.paint(v?`${MODES[mode][0]}: 0 puntos`:'');
+  say(v?'Toca las figuras. Mano abierta 1 s para volver':'Menú: pellizca un botón');
+}
+function spawn(){
+  const geo=mode===0?new THREE.BoxGeometry(.14,.14,.14):new THREE.IcosahedronGeometry(mode===1?.07:.11,1);
+  // Con cámara las manos están cerca (z≈-0.7); en VR, al alcance del brazo (z≈-0.45)
+  const z=renderer.xr.isPresenting?-.45:-.7;
+  const o=add(geo,basic(MODES[mode][2],{wireframe:mode===1}),(Math.random()-.5)*.6,1.6+(Math.random()-.5)*.4,z-2);
+  o.userData={z,age:0,vel:V(0,0,mode===0?1.1:.7)}; orbs.push(o);
+}
+function game(dt){
+  if((spawnT-=dt)<0){spawn();spawnT=mode===0?.8:1.2}
+  for(let i=orbs.length-1;i>=0;i--){
+    const o=orbs[i], u=o.userData;
+    // Aventura y Fiesta: la figura se detiene al alcance de la mano
+    if(mode&&o.position.z>=u.z){u.vel.z=0;if(mode===2)u.vel.y=Math.sin((u.age+=dt)*3)*.1}
+    o.position.addScaledVector(u.vel,dt); o.rotation.x+=dt; o.rotation.y+=dt;
+    const hit=hands.some(h=>h.group.visible&&[4,8,12,16,20].some(j=>h.joints[j].position.distanceTo(o.position)<.11));
+    if(hit) hud.userData.paint(`${MODES[mode][0]}: ${++score} puntos`);
+    if(hit||o.position.z>.3||u.age>5){scene.remove(o);orbs.splice(i,1)}
+  }
+}
+
+/* ---------- Interacción ---------- */
+const ray=new THREE.Raycaster();
+function interact(h,dt){
+  const g=gestures(h), J=h.joints.map(j=>j.position);
+  const head=renderer.xr.isPresenting?renderer.xr.getCamera().position:camera.position;
+  const origin=J[4].clone().add(J[8]).multiplyScalar(.5);
+  ray.set(head,origin.clone().sub(head).normalize());
+  let hit=playing?null:ray.intersectObjects(buttons)[0];
+  // Poke directo: el índice atraviesa el panel curvo
+  const tip=J[8], a=Math.atan2(tip.x,-tip.z)*R;
+  const touched=!playing&&Math.hypot(tip.x,tip.z)>R-.04&&buttons.find(b=>Math.abs(a-b.userData.x)<b.userData.w/2&&Math.abs(tip.y-b.userData.y)<b.userData.h/2);
+  if(touched&&h.poked!==touched) touched===enterBtn?setPlaying(true):touched.userData.click();
+  h.poked=touched;
+
+  const target=hit?.object||null, started=g.pinch&&!h.pinch;
+  h.pinch=g.pinch;
+  if(started&&target&&!target.userData.hold) target.userData.click();
+  // Mantener: pinch en ENTRAR, o apuntar 1.8 s (alternativa al pinch)
+  if(target!==h.held){h.held=target;h.time=0}
+  let p=0;
+  if(target===enterBtn&&(g.pinch||g.point)){
+    h.time+=dt*(g.pinch?1:.55); p=Math.min(h.time,1);
+    if(p>=1) setPlaying(true);
+  } else h.time=0;
+  h.progress=p;
+
+  h.cursor.position.copy(hit?hit.point:origin); h.cursor.lookAt(head);
+  h.cursor.position.lerp(head,.01);
+  h.cursor.scale.setScalar(g.pinch?.7:1);
+  h.cursor.geometry.setDrawRange(0,p>0?Math.ceil(p*48)*6:Infinity);
+  h.cursor.material.color.set(g.pinch?0x4dff9a:0xffffff);
+  h.laser.visible=!playing&&!!hit;
+  if(hit) h.laser.geometry.setFromPoints([origin,hit.point]);
+  return g;
+}
+function update(dt,now){
+  let thumb=false, palm=false;
+  for(const h of hands){
+    h.group.visible=h.cursor.visible=now-h.seen<300;
+    if(!h.group.visible){h.laser.visible=false;h.fresh=true;h.pinch=false;h.progress=0;continue}
+    const k=h.fresh?1:1-Math.exp(-dt*22); h.fresh=false;
+    h.joints.forEach((j,i)=>j.position.lerp(h.target[i],k));
+    BONES.forEach(([a,b],i)=>{
+      const A=h.joints[a].position,B=h.joints[b].position,m=h.bones[i],d=B.clone().sub(A);
+      m.position.copy(A).addScaledVector(d,.5); m.scale.set(.005,d.length(),.005);
+      m.quaternion.setFromUnitVectors(V(0,1,0),d.normalize());
+    });
+    h.halo.position.copy(h.joints[8].position); h.halo.lookAt(camera.position);
+    const g=interact(h,dt); thumb||=g.thumb; palm||=g.open;
+  }
+  thumbT=!playing&&thumb?thumbT+dt:0;
+  palmT=playing&&palm?palmT+dt:0;
+  if(thumbT>1) setPlaying(true);
+  if(palmT>1) setPlaying(false);
+  enterBtn.userData.paint(Math.max(thumbT,...hands.map(h=>h.progress||0)));
+  enterBtn.scale.setScalar(1); 
+  enterBtn.material.color.setScalar(.88+.12*Math.sin(now/250));
+  // Transición del menú
+  fade=THREE.MathUtils.damp(fade,playing?0:1,6,dt);
+  menu.visible=fade>.02; menu.children.forEach(m=>m.material.opacity=fade);
+  if(playing) game(dt);
+}
+
+/* ---------- WebXR ---------- */
+const NAMES=['wrist','thumb-metacarpal','thumb-phalanx-proximal','thumb-phalanx-distal','thumb-tip',
+ ...['index-finger','middle-finger','ring-finger','pinky-finger'].flatMap(f=>['phalanx-proximal','phalanx-intermediate','phalanx-distal','tip'].map(p=>`${f}-${p}`))];
+function readXR(frame,now){
+  const ref=renderer.xr.getReferenceSpace();
+  for(const src of renderer.xr.getSession().inputSources){
+    if(!src.hand) continue;
+    const h=hands[src.handedness==='left'?0:1];
+    const poses=NAMES.map(n=>frame.getJointPose(src.hand.get(n),ref));
+    if(poses.some(p=>!p)) continue;
+    poses.forEach((p,i)=>{h.target[i].copy(p.transform.position);h.shape[i].copy(h.target[i])});
+    h.seen=now;
+  }
+}
+$('vr').onclick=async()=>{
+  try{
+    const s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor'],optionalFeatures:['hand-tracking']});
+    await renderer.xr.setSession(s);
+  }catch(e){say('VR no disponible en este dispositivo. Prueba "Usar cámara".')}
+};
+
+/* ---------- Cámara web (MediaPipe) ---------- */
+function onResults(r){
+  if(renderer.xr.isPresenting) return;
+  const hh=Math.tan(THREE.MathUtils.degToRad(camera.fov/2))*.7, hw=hh*camera.aspect;
+  const s=Math.max(hw,hh), v=$('video'), ratio=v.videoHeight/v.videoWidth||.75;
+  (r.multiHandLandmarks||[]).forEach((lm,n)=>{
+    // La imagen llega sin espejar: "Left" es la mano derecha del usuario
+    const h=hands[r.multiHandedness[n].label==='Left'?1:0];
+    const w=lm[9];
+    // La posición recorre toda la pantalla; la forma conserva sus proporciones
+    const cx=(.5-w.x)*2*hw, cy=1.6+(.5-w.y)*2*hh;
+    lm.forEach((p,i)=>h.target[i].set(cx-(p.x-w.x)*s*1.6, cy-(p.y-w.y)*ratio*s*1.6, -.7-p.z*s));
+    r.multiHandWorldLandmarks[n].forEach((p,i)=>h.shape[i].set(-p.x,-p.y,-p.z));
+    h.seen=performance.now();
+  });
+}
+$('cam').onclick=async()=>{
+  $('cam').disabled=true; say('Cargando cámara y modelo de manos…');
+  try{
+    const mp=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
+    mp.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.5});
+    mp.onResults(onResults);
+    const v=$('video');
+    await new Camera(v,{onFrame:()=>mp.send({image:v}),width:640,height:480,facingMode:'user'}).start();
+    v.style.display='block'; say('Muestra tus manos a la cámara');
+  }catch(e){$('cam').disabled=false;say('No se pudo abrir la cámara. Usa HTTPS y permite el acceso.')}
+};
+
+/* ---------- Voz opcional ---------- */
+$('voice').onclick=()=>{
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR) return say('Este navegador no admite comandos de voz');
+  const rec=new SR(); rec.lang='es-ES'; rec.continuous=true;
+  rec.onresult=e=>{const t=e.results[e.results.length-1][0].transcript.toLowerCase();
+    if(t.includes('entrar'))setPlaying(true); else if(t.includes('menú'))setPlaying(false)};
+  rec.onend=()=>{$('voice').disabled=false};
+  rec.start(); $('voice').disabled=true; say('Di "entrar" o "menú"');
+};
+
+let last=0;
+renderer.setAnimationLoop((now,frame)=>{
+  const dt=Math.min((now-last)/1000,.05); last=now;
+  const t=performance.now();
+  if(frame&&renderer.xr.isPresenting) readXR(frame,t);
+  update(dt,t);
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
